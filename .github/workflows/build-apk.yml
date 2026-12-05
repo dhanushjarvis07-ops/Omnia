@@ -1,8 +1,7 @@
-name: Build OMNIA APK
+name: Build OMNIA Android APK
 
 on:
   workflow_dispatch:
-
   push:
     branches:
       - main
@@ -15,120 +14,217 @@ permissions:
 
 jobs:
   build:
-    name: Build OMNIA Android APK
+    name: Build OMNIA APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
-      # 1. Download repository files
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Install Java 17
-      - name: Set up Java
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Install Android SDK
-      # IMPORTANT: Do not add the deprecated "tools" package.
-      - name: Set up Android SDK
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
 
-      # 4. Install Android build components
-      - name: Install Android build components
+      - name: Install Android SDK components
         run: |
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      # 5. Check project ZIP
-      - name: Verify OMNIA project
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Verify and extract OMNIA
         run: |
-          if [ ! -f "OMNIA_Android_APK_Project.zip" ]; then
-            echo "ERROR: OMNIA project ZIP not found."
-            echo "Expected: OMNIA_Android_APK_Project.zip"
+          test -f OMNIA_Android_APK_Project.zip || {
+            echo "OMNIA ZIP not found"
             exit 1
-          fi
+          }
 
-          echo "OMNIA project ZIP found."
-          ls -lh OMNIA_Android_APK_Project.zip
-
-      # 6. Extract Android project
-      - name: Extract OMNIA project
-        run: |
-          mkdir -p extracted
+          mkdir extracted
           unzip -q OMNIA_Android_APK_Project.zip -d extracted
 
-          echo "Extracted project files:"
-          find extracted -maxdepth 4 -type f | head -100
-
-      # 7. Locate Gradle project
-      - name: Locate Android project
+      - name: Find OMNIA web application
         run: |
-          GRADLE_WRAPPER=$(find extracted -type f -name gradlew -print -quit)
+          INDEX=$(find extracted -type f -name index.html -print -quit)
 
-          if [ -z "$GRADLE_WRAPPER" ]; then
-            echo "ERROR: Gradle wrapper (gradlew) not found."
-            echo "The ZIP must contain a complete Android Gradle project."
+          if [ -z "$INDEX" ]; then
+            echo "ERROR: index.html not found in OMNIA ZIP"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$GRADLE_WRAPPER")
+          WEB_ROOT=$(dirname "$INDEX")
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "WEB_ROOT=$WEB_ROOT" >> "$GITHUB_ENV"
 
-          echo "Android project found at: $PROJECT_DIR"
+          echo "OMNIA web application found:"
+          echo "$WEB_ROOT"
 
-      # 8. Make Gradle executable
-      - name: Prepare Gradle
+      - name: Create Android application
         run: |
-          chmod +x "$PROJECT_DIR/gradlew"
-          "$PROJECT_DIR/gradlew" --version
+          mkdir -p omnia-android/app/src/main/assets/site
+          mkdir -p omnia-android/app/src/main/java/com/omnia/app
 
-      # 9. Build APK
+          cp -R "$WEB_ROOT"/. omnia-android/app/src/main/assets/site/
+
+          cat > omnia-android/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "OMNIA"
+          include ':app'
+          EOF
+
+          cat > omnia-android/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > omnia-android/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+
+          cat > omnia-android/app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.omnia.app'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.omnia.app'
+                  minSdk 23
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > omnia-android/app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="OMNIA"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:usesCleartextTraffic="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+
+                  </activity>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat > omnia-android/app/src/main/java/com/omnia/app/MainActivity.java <<'EOF'
+          package com.omnia.app;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import android.webkit.WebSettings;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
+
+          public class MainActivity extends Activity {
+
+              private WebView webView;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  webView = new WebView(this);
+
+                  WebSettings settings = webView.getSettings();
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setAllowFileAccess(true);
+                  settings.setAllowContentAccess(true);
+
+                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebChromeClient(new WebChromeClient());
+
+                  setContentView(webView);
+
+                  webView.loadUrl(
+                      "file:///android_asset/site/index.html"
+                  );
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (webView != null && webView.canGoBack()) {
+                      webView.goBack();
+                  } else {
+                      super.onBackPressed();
+                  }
+              }
+          }
+          EOF
+
       - name: Build OMNIA APK
         run: |
-          cd "$PROJECT_DIR"
+          cd omnia-android
+          gradle assembleDebug --no-daemon --stacktrace
 
-          ./gradlew \
-            assembleDebug \
-            --no-daemon \
-            --stacktrace
-
-      # 10. Find generated APK
       - name: Verify APK
         run: |
-          echo "Searching for APK files..."
+          APK="omnia-android/app/build/outputs/apk/debug/app-debug.apk"
 
-          find "$PROJECT_DIR" -type f -name "*.apk"
-
-          APK=$(find "$PROJECT_DIR" \
-            -type f \
-            -path "*/build/outputs/apk/*" \
-            -name "*.apk" \
-            -print -quit)
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            exit 1
+          if [ ! -f "$APK" ]; then
+              echo "APK generation failed"
+              exit 1
           fi
 
           mkdir -p final-apk
-          cp "$APK" final-apk/OMNIA-debug.apk
+          cp "$APK" final-apk/OMNIA.apk
 
-          echo "APK successfully generated."
-          ls -lh final-apk/OMNIA-debug.apk
+          ls -lh final-apk/OMNIA.apk
 
-      # 11. Upload APK to GitHub Actions
       - name: Upload OMNIA APK
         uses: actions/upload-artifact@v4
         with:
           name: OMNIA-Android-APK
-          path: final-apk/OMNIA-debug.apk
+          path: final-apk/OMNIA.apk
           if-no-files-found: error
           retention-days: 30
