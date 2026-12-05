@@ -2,37 +2,133 @@ name: Build OMNIA APK
 
 on:
   workflow_dispatch:
+
   push:
+    branches:
+      - main
     paths:
       - 'OMNIA_Android_APK_Project.zip'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build OMNIA Android APK
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 40
 
-      - uses: actions/setup-java@v4
+    steps:
+      # 1. Download repository files
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Install Java 17
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
-      - uses: gradle/actions/setup-gradle@v4
+      # 3. Install Android SDK
+      # IMPORTANT: Do not add the deprecated "tools" package.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
         with:
-          gradle-version: '8.9'
+          packages: 'platform-tools'
 
-      - name: Extract project
+      # 4. Install Android build components
+      - name: Install Android build components
         run: |
-          unzip -o OMNIA_Android_APK_Project.zip -d project
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Build APK
+      # 5. Check project ZIP
+      - name: Verify OMNIA project
         run: |
-          cd project/OMNIA_Android
-          gradle assembleDebug
+          if [ ! -f "OMNIA_Android_APK_Project.zip" ]; then
+            echo "ERROR: OMNIA project ZIP not found."
+            echo "Expected: OMNIA_Android_APK_Project.zip"
+            exit 1
+          fi
 
-      - uses: actions/upload-artifact@v4
+          echo "OMNIA project ZIP found."
+          ls -lh OMNIA_Android_APK_Project.zip
+
+      # 6. Extract Android project
+      - name: Extract OMNIA project
+        run: |
+          mkdir -p extracted
+          unzip -q OMNIA_Android_APK_Project.zip -d extracted
+
+          echo "Extracted project files:"
+          find extracted -maxdepth 4 -type f | head -100
+
+      # 7. Locate Gradle project
+      - name: Locate Android project
+        run: |
+          GRADLE_WRAPPER=$(find extracted -type f -name gradlew -print -quit)
+
+          if [ -z "$GRADLE_WRAPPER" ]; then
+            echo "ERROR: Gradle wrapper (gradlew) not found."
+            echo "The ZIP must contain a complete Android Gradle project."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLE_WRAPPER")
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Android project found at: $PROJECT_DIR"
+
+      # 8. Make Gradle executable
+      - name: Prepare Gradle
+        run: |
+          chmod +x "$PROJECT_DIR/gradlew"
+          "$PROJECT_DIR/gradlew" --version
+
+      # 9. Build APK
+      - name: Build OMNIA APK
+        run: |
+          cd "$PROJECT_DIR"
+
+          ./gradlew \
+            assembleDebug \
+            --no-daemon \
+            --stacktrace
+
+      # 10. Find generated APK
+      - name: Verify APK
+        run: |
+          echo "Searching for APK files..."
+
+          find "$PROJECT_DIR" -type f -name "*.apk"
+
+          APK=$(find "$PROJECT_DIR" \
+            -type f \
+            -path "*/build/outputs/apk/*" \
+            -name "*.apk" \
+            -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          mkdir -p final-apk
+          cp "$APK" final-apk/OMNIA-debug.apk
+
+          echo "APK successfully generated."
+          ls -lh final-apk/OMNIA-debug.apk
+
+      # 11. Upload APK to GitHub Actions
+      - name: Upload OMNIA APK
+        uses: actions/upload-artifact@v4
         with:
-          name: OMNIA-APK
-          path: project/OMNIA_Android/app/build/outputs/apk/debug/app-debug.apk
+          name: OMNIA-Android-APK
+          path: final-apk/OMNIA-debug.apk
+          if-no-files-found: error
+          retention-days: 30
